@@ -84,8 +84,8 @@ spec:
         eval $(ssh-agent -s); ssh-add ~/.ssh/private.pem
     
         set +x
-        export AWS_SECRET_ACCESS_KEY=$(cat /creds/AWS_ACCESS_KEY)
-        export AWS_ACCESS_KEY_ID=$(cat /creds/AWS_ACCESS_KEY_ID)
+        export AWS_SECRET_ACCESS_KEY=$(cat /creds/AWS_ACCESS_KEY | tr -d '[:space:]')
+        export AWS_ACCESS_KEY_ID=$(cat /creds/AWS_ACCESS_KEY_ID | tr -d '[:space:]')
         export TAS_SINGLE_NODE_REGISTRY_USERNAME=$(cat /work/rhio-username)
         export TAS_SINGLE_NODE_REGISTRY_PASSWORD=$(cat /work/rhio-password)
         set -x
