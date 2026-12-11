@@ -21,7 +21,7 @@ spec:
         - input: "$(params.type)"
           operator: notin
           values: ["fbc"]
-      image: quay.io/konflux-ci/task-runner:4.0.0@sha256:81160fc5ee7e0c44a350696a2fa0350b24f7efc7fb19c07052918c2eee5b7037
+      image: quay.io/konflux-ci/task-runner:5.0.0@sha256:fc5d21a630fef6c9bceb9eb3f8bfb5c0812b6b078ffcecb53a418d623c0da299
       workingDir: /workspace/output/source
       env:
         - name: SNAPSHOT_SPEC_FILE_PATH
@@ -61,7 +61,7 @@ spec:
         echo "All matching PipelineRuns have succeeded."
 
     - name: validate-snapshot
-      image: quay.io/konflux-ci/task-runner:4.0.0@sha256:81160fc5ee7e0c44a350696a2fa0350b24f7efc7fb19c07052918c2eee5b7037
+      image: quay.io/konflux-ci/task-runner:5.0.0@sha256:fc5d21a630fef6c9bceb9eb3f8bfb5c0812b6b078ffcecb53a418d623c0da299
       workingDir: /workspace/output/source
       env:
         - name: SNAPSHOT_SPEC_FILE_PATH
