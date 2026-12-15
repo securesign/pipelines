@@ -21,7 +21,7 @@ spec:
     - description: The Go base image used to run the unit tests
       name: GO_BASE_IMAGE
       type: string
-      default: registry.redhat.io/ubi9/go-toolset@sha256:831fdebca4c476fd1346372cb956d3080f9b6f438100c49f88088791dd3f5b92
+      default: registry.redhat.io/ubi9/go-toolset@sha256:c789b3c990cffaea55fed05bbcbb878d678d59cb3cb0c2e679c7e39430add291
   stepTemplate:
     volumeMounts:
       - mountPath: /var/workdir
