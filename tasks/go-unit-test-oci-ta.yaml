@@ -11,7 +11,7 @@ spec:
       type: string
       default: ""
     - description: The Trusted Artifact URI pointing to the artifact with the prefetched dependencies.
-      name: CACHI2_ARTIFACT
+      name: PREFETCH_ARTIFACT
       type: string
       default: ""
     - description: The go command used to run the go unit test
@@ -26,9 +26,12 @@ spec:
     volumeMounts:
       - mountPath: /var/workdir
         name: workdir
-      # This path is hard coded in the cachi2.env file.
+      # The env files contain absolute paths into this volume. Keep the legacy
+      # mount through the 2027-01-16 cutover.
       - mountPath: /cachi2
-        name: cachi2
+        name: prefetch
+      - mountPath: /prefetch
+        name: prefetch
     securityContext:
       # This is needed because the different steps in this Task run with different user IDs.
       runAsUser: 0
@@ -38,14 +41,16 @@ spec:
       args:
         - use
         - $(params.SOURCE_ARTIFACT)=/var/workdir/source
-        - $(params.CACHI2_ARTIFACT)=/cachi2
+        - $(params.PREFETCH_ARTIFACT)=/prefetch
     - name: run-tests
       image:  $(params.GO_BASE_IMAGE)
       workingDir: /var/workdir/source
       script: |
         #!/usr/bin/env sh
-        if [ -f "/cachi2/cachi2.env" ]; then
-          source "/cachi2/cachi2.env"
+        if [ -f "/prefetch/prefetch.env" ]; then
+          . "/prefetch/prefetch.env"
+        elif [ -f "/cachi2/cachi2.env" ]; then
+          . "/cachi2/cachi2.env"
         fi
         go mod vendor
         $(params.GO_TEST_COMMAND)
@@ -55,5 +60,5 @@ spec:
   volumes:
     - name: workdir
       emptyDir: {}
-    - name: cachi2
+    - name: prefetch
       emptyDir: {}
