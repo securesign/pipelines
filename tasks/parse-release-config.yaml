@@ -9,7 +9,7 @@ spec:
     env:
       - name: HOME
         value: /workspace
-    image: quay.io/konflux-ci/task-runner:4.0.0@sha256:81160fc5ee7e0c44a350696a2fa0350b24f7efc7fb19c07052918c2eee5b7037
+    image: quay.io/konflux-ci/task-runner:4.1.0@sha256:f73a0203f929289836d0a1e78de664c58fa8a1db0be70697dc6ba1f32d2e5811
     workingDir: /workspace/output/source
   params:
     - name: releases
