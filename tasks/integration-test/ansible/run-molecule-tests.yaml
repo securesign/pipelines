@@ -47,7 +47,7 @@ spec:
         jq -r '.auths["registry.redhat.io"].username' /dockerfile/.dockerconfigjson > /work/rhio-username
         jq -r '.auths["registry.redhat.io"].password' /dockerfile/.dockerconfigjson > /work/rhio-password
     - name: run-test
-      image: "registry.redhat.io/ansible-automation-platform-26/ansible-dev-tools-rhel9@sha256:d7b8a35df9615dcb04e82637de4f7d9a90df8f6737fc2581760aace0600c7ef9"
+      image: "registry.redhat.io/ansible-automation-platform-26/ansible-dev-tools-rhel9@sha256:84501d87f5b690e7addc083c113e638dd25844854cfe9d02a775d1aacce51640"
       volumeMounts:
         - name: aws-creds
           mountPath: /creds
