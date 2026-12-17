@@ -268,7 +268,7 @@ spec:
             - name: source-code
           steps:
             - name: execute-operator-e2e
-              image: registry.redhat.io/ubi9/go-toolset@sha256:c789b3c990cffaea55fed05bbcbb878d678d59cb3cb0c2e679c7e39430add291
+              image: registry.redhat.io/ubi9/go-toolset@sha256:9d2c552330994b69aa786b2b7f0c74b4eee4eef7fc0cd5e855e367d99df95cf3
               env:
                 - name: OIDC_HOST
                   value: "$(tasks.prepare-tests.results.oidc-hostname)"
