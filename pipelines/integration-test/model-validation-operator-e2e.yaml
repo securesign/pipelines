@@ -1,0 +1,426 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: model-validation-operator-e2e-
+spec:
+  description: |
+    An integration test which provisions an ephemeral Hypershift cluster, deploys the model validation operator
+    from a Konflux snapshot and runs the e2e test suite.
+  workspaces:
+    - name: work
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+  pipelineSpec:
+    params:
+      - name: SNAPSHOT
+      - name: BUNDLE_COMPONENT
+        default: model-validation-operator-bundle
+        description: Exact name of the bundle component in the Snapshot. The IntegrationTestScenario sets it per stream.
+      - name: OCP_VERSION
+        default: "4.19"
+      - name: COMPUTE_NODE_TYPE
+        default: m5.xlarge
+        description: Instance type for HyperShift compute nodes.
+      - name: HOSTED_MANAGEMENT_CLUSTER
+        default: hosted-mgmt2
+        description: Hosted management cluster used to provision the ephemeral cluster.
+    workspaces:
+      - name: work
+    tasks:
+      # The shared parse-metadata task prefers the component label of the PipelineRun over its default and
+      # accepts empty or multiple matches, so the bundle is selected here by its exact name instead.
+      # Regression checks: python3 pipelines/integration-test/tests/model-validation-operator-e2e-select-bundle.py
+      - name: select-bundle
+        params:
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+          - name: BUNDLE_COMPONENT
+            value: $(params.BUNDLE_COMPONENT)
+        taskSpec:
+          params:
+            - name: SNAPSHOT
+            - name: BUNDLE_COMPONENT
+          results:
+            - name: container-image
+            - name: git-url
+            - name: git-revision
+          steps:
+            - name: select-bundle
+              image: quay.io/redhat-appstudio/konflux-test:stable
+              env:
+                - name: SNAPSHOT
+                  value: $(params.SNAPSHOT)
+                - name: BUNDLE_COMPONENT
+                  value: $(params.BUNDLE_COMPONENT)
+                - name: COMPONENT_LABEL
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['appstudio.openshift.io/component']
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+
+                if ! jq -e '.components | type == "array"' >/dev/null 2>&1 <<< "${SNAPSHOT}"; then
+                  echo "ERROR: SNAPSHOT is not a JSON object with a components list" >&2
+                  exit 1
+                fi
+                echo "Snapshot components:"
+                jq -r '.components[] | "  \(.name) \(.containerImage) \(.source.git.revision // "-")"' <<< "${SNAPSHOT}"
+                echo "Component label of this run: '${COMPONENT_LABEL:-}' (not used for the selection)"
+
+                matches=$(jq -c --arg name "${BUNDLE_COMPONENT}" '[.components[] | select(.name == $name)]' <<< "${SNAPSHOT}")
+                if [ "$(jq length <<< "${matches}")" -ne 1 ]; then
+                  echo "ERROR: expected exactly one component named '${BUNDLE_COMPONENT}' in the snapshot" >&2
+                  exit 1
+                fi
+                image=$(jq -r '.[0].containerImage // ""' <<< "${matches}")
+                git_url=$(jq -r '.[0].source.git.url // ""' <<< "${matches}")
+                git_revision=$(jq -r '.[0].source.git.revision // ""' <<< "${matches}")
+                if [[ ! "${image}" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+                  echo "ERROR: bundle image '${image}' is not pinned by digest" >&2
+                  exit 1
+                fi
+                if [ -z "${git_url}" ] || [[ ! "${git_revision}" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "ERROR: bundle source '${git_url}' '${git_revision}' is not a git URL with a full commit SHA" >&2
+                  exit 1
+                fi
+
+                # In a pull request group snapshot all components of the operator are built from the same commit.
+                others=$(jq -r --arg name "${BUNDLE_COMPONENT}" --arg rev "${git_revision}" \
+                  '[.components[] | select(.name != $name and .source.git.revision != $rev) | .name] | join(" ")' <<< "${SNAPSHOT}")
+                if [ -n "${others}" ]; then
+                  echo "WARNING: built from a different revision than the bundle: ${others}"
+                fi
+
+                echo "Selected bundle ${image} from ${git_url} at ${git_revision}"
+                printf '%s' "${image}" > "$(results.container-image.path)"
+                printf '%s' "${git_url}" > "$(results.git-url.path)"
+                printf '%s' "${git_revision}" > "$(results.git-revision.path)"
+      - name: clone-operator-source-code
+        runAfter:
+          - select-bundle
+        taskRef:
+          params:
+            - name: name
+              value: git-clone
+            - name: bundle
+              value: quay.io/konflux-ci/tekton-catalog/task-git-clone:0.2.6
+            - name: kind
+              value: task
+          resolver: bundles
+        params:
+          - name: url
+            value: $(tasks.select-bundle.results.git-url)
+          - name: revision
+            value: $(tasks.select-bundle.results.git-revision)
+          - name: subdirectory
+            value: "operator"
+        workspaces:
+          - name: output
+            workspace: work
+      # Do not provision a cluster for a snapshot without a usable bundle.
+      - name: prepare-cluster-env
+        runAfter:
+          - select-bundle
+        taskSpec:
+          workspaces:
+            - name: env-files
+          steps:
+            - name: write-image-content-sources
+              image: registry.redhat.io/ubi9/ubi-minimal:latest
+              script: |
+                #!/usr/bin/env sh
+                mkdir -p "$(workspaces.env-files.path)/cluster-env"
+                cat > "$(workspaces.env-files.path)/cluster-env/IMAGE_CONTENT_SOURCES" <<'EOF'
+                - source: registry.redhat.io/rhtas/model-validation-rhel9-operator
+                  mirrors:
+                    - quay.io/securesign/model-validation-operator
+                - source: registry.redhat.io/rhtas/model-validation-agent-rhel9
+                  mirrors:
+                    - quay.io/securesign/model-validation-operator-agent
+                - source: registry.redhat.io/rhtas/model-validation-operator-bundle
+                  mirrors:
+                    - quay.io/securesign/model-validation-operator-bundle
+                EOF
+        workspaces:
+          - name: env-files
+            workspace: work
+      - name: provision-cluster
+        runAfter:
+          - prepare-cluster-env
+        taskRef:
+          resolver: git
+          params:
+            - name: url
+              value: https://github.com/openshift/konflux-tasks
+            - name: revision
+              value: main
+            - name: pathInRepo
+              value: tasks/provision-ephemeral-cluster/0.1/provision-ephemeral-cluster.yaml
+        workspaces:
+          - name: env-files
+            workspace: work
+            subPath: cluster-env
+        params:
+          - name: ownerName
+            value: $(context.pipelineRun.name)
+          - name: ownerUid
+            value: $(context.pipelineRun.uid)
+          - name: workflow
+            value: hypershift-hostedcluster-workflow
+          - name: clusterProfile
+            value: aws-konflux-prod
+          - name: timeout
+            value: 1h
+          - name: env
+            value: '{"COMPUTE_NODE_TYPE":"$(params.COMPUTE_NODE_TYPE)","HOSTED_MANAGEMENT_CLUSTER":"$(params.HOSTED_MANAGEMENT_CLUSTER)"}'
+          - name: releases
+            value: >-
+              {"latest":{"release":{"channel":"stable","version":"$(params.OCP_VERSION)","architecture":"multi"}}}
+      # The e2e suite expects these namespaces to exist, see e2e-setup-namespaces in the operator Makefile.
+      - name: prepare-namespaces
+        runAfter:
+          - provision-cluster
+        params:
+          - name: clusterCredentialsSecretRef
+            value: $(tasks.provision-cluster.results.secretRef)
+        taskSpec:
+          params:
+            - name: clusterCredentialsSecretRef
+              type: string
+          volumes:
+            - name: credentials
+              secret:
+                secretName: $(params.clusterCredentialsSecretRef)
+          steps:
+            - name: create-namespaces
+              image: registry.redhat.io/openshift4/ose-cli-rhel9
+              env:
+                - name: KUBECONFIG
+                  value: "/credentials/kubeconfig"
+              volumeMounts:
+                - name: credentials
+                  mountPath: /credentials
+              script: |
+                #!/bin/sh
+                set -e
+                oc create namespace model-validation-operator-system --dry-run=client -o yaml | oc apply -f -
+                oc label --overwrite namespace model-validation-operator-system validation.ml.sigstore.dev/ignore=true
+                oc create namespace e2e-webhook-test-ns --dry-run=client -o yaml | oc apply -f -
+      - name: install-operator-from-bundle
+        runAfter:
+          - prepare-namespaces
+          - select-bundle
+        taskRef:
+          resolver: git
+          params:
+            - name: url
+              value: https://github.com/securesign/pipelines.git
+            - name: revision
+              value: main
+            - name: pathInRepo
+              value: tasks/integration-test/install-operator-from-bundle.yaml
+        params:
+          - name: clusterCredentialsSecretRef
+            value: $(tasks.provision-cluster.results.secretRef)
+          - name: bundleImage
+            value: "$(tasks.select-bundle.results.container-image)"
+          - name: namespace
+            value: model-validation-operator-system
+      - name: run-operator-e2e
+        runAfter:
+          - clone-operator-source-code
+          - install-operator-from-bundle
+        workspaces:
+          - name: source-code
+            workspace: work
+        params:
+          - name: clusterCredentialsSecretRef
+            value: $(tasks.provision-cluster.results.secretRef)
+        taskSpec:
+          params:
+            - name: clusterCredentialsSecretRef
+              type: string
+          results:
+            - name: TEST_OUTPUT
+              description: Summary of the test results
+              value: $(steps.process-test-results.results.TEST_OUTPUT)
+          volumes:
+            - name: credentials
+              secret:
+                secretName: $(params.clusterCredentialsSecretRef)
+            - name: binaries
+              emptyDir: {}
+          workspaces:
+            - name: source-code
+          steps:
+            - name: get-kubectl
+              image: registry.redhat.io/openshift4/ose-cli-rhel9
+              volumeMounts:
+                - name: binaries
+                  mountPath: /binaries
+              script: |
+                #!/bin/sh
+                set -e
+                cp /usr/bin/oc /binaries/oc
+                ln -s oc /binaries/kubectl
+            - name: execute-operator-e2e
+              onError: continue
+              image: registry.redhat.io/ubi9/go-toolset@sha256:c2bd0309bf78ae317024fdfc5602a31704e0dba9572f6d4b0bd4b681033dc965
+              results:
+                - name: exit-code
+              env:
+                - name: KUBECONFIG
+                  value: "/credentials/kubeconfig"
+                - name: HOME
+                  value: /tmp
+                - name: GOCACHE
+                  value: /tmp/go-cache
+                - name: GOMODCACHE
+                  value: /tmp/go-mod
+              computeResources:
+                requests:
+                  cpu: "1500m"
+                  memory: "3Gi"
+                limits:
+                  cpu: "3"
+                  memory: "6Gi"
+              volumeMounts:
+                - name: credentials
+                  mountPath: /credentials
+                - name: binaries
+                  mountPath: /binaries
+              workingDir: $(workspaces.source-code.path)/operator
+              script: |
+                #!/bin/sh
+                export PATH="/binaries:$PATH"
+                dump="$(workspaces.source-code.path)/dump/model-validation-operator-e2e"
+                mkdir -p "$dump"
+
+                go test ./test/e2e/ -v -ginkgo.v -ginkgo.no-color -ginkgo.junit-report="$dump/junit.xml" \
+                  -timeout 45m -json > "$dump/test-result.json"
+                printf "%s" "$?" > "$(step.results.exit-code.path)"
+            - name: process-test-results
+              ref:
+                resolver: git
+                params:
+                  - name: url
+                    value: https://github.com/securesign/pipelines.git
+                  - name: revision
+                    value: main
+                  - name: pathInRepo
+                    value: stepactions/integration-test/process-go-test-results.yaml
+              params:
+                - name: test_output_file
+                  value: $(workspaces.source-code.path)/dump/model-validation-operator-e2e/test-result.json
+                - name: test_status
+                  value: $(steps.execute-operator-e2e.results.exit-code)
+    finally:
+      # Collects what the test suite cannot see (cluster, image mirrors, OLM install state, operator logs)
+      # and pushes the dump like the other SecureSign e2e pipelines. Secrets are never collected.
+      - name: collect-and-push-test-dump
+        timeout: 15m
+        params:
+          - name: clusterCredentialsSecretRef
+            value: $(tasks.provision-cluster.results.secretRef)
+          - name: pipelineStatus
+            value: $(tasks.status)
+        workspaces:
+          - name: dump
+            workspace: work
+        taskSpec:
+          params:
+            - name: clusterCredentialsSecretRef
+              type: string
+            - name: pipelineStatus
+              type: string
+          workspaces:
+            - name: dump
+          volumes:
+            - name: credentials
+              secret:
+                secretName: $(params.clusterCredentialsSecretRef)
+            - name: push-creds
+              secret:
+                secretName: securesign-test-dump-oci
+          steps:
+            - name: collect-diagnostics
+              onError: continue
+              timeout: 10m
+              image: registry.redhat.io/openshift4/ose-cli-rhel9
+              env:
+                - name: KUBECONFIG
+                  value: "/credentials/kubeconfig"
+                - name: PIPELINE_STATUS
+                  value: $(params.pipelineStatus)
+              volumeMounts:
+                - name: credentials
+                  mountPath: /credentials
+              script: |
+                #!/bin/bash
+                operator_ns=model-validation-operator-system
+                test_ns=e2e-webhook-test-ns
+                dir="$(workspaces.dump.path)/dump/model-validation-operator-e2e/cluster"
+                mkdir -p "$dir"
+                oc() {
+                  command oc --request-timeout=60s "$@"
+                }
+                collect() {
+                  file="$1"
+                  shift
+                  "$@" > "$dir/$file" 2>&1
+                }
+
+                collect cluster.txt oc get clusterversion,nodes -o wide
+                collect image-mirrors.yaml oc get imagedigestmirrorsets,imagecontentsourcepolicies -o yaml
+                collect olm.txt oc get catalogsources,subscriptions,installplans,clusterserviceversions,pods \
+                  -n "$operator_ns" -o wide
+                # Full CSVs include the operator's deployment pod template.
+                collect csv.txt oc get clusterserviceversions -n "$operator_ns" \
+                  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,REASON:.status.reason,MESSAGE:.status.message
+                collect operator-images.txt oc get pods -n "$operator_ns" -o \
+                  jsonpath='{range .items[*].status.containerStatuses[*]}{.image}{" "}{.imageID}{"\n"}{end}'
+                collect test-namespace.txt oc get pods,modelvalidations -n "$test_ns" -o wide
+                collect events-operator-namespace.txt oc get events -n "$operator_ns" --sort-by=.lastTimestamp
+                collect events-test-namespace.txt oc get events -n "$test_ns" --sort-by=.lastTimestamp
+                for pod in $(oc get pods -n "$operator_ns" -o name); do
+                  collect "logs-${pod#pod/}.txt" oc logs -n "$operator_ns" "$pod" --all-containers --prefix
+                done
+
+                echo "Pipeline status: ${PIPELINE_STATUS}"
+                summary="cluster.txt olm.txt operator-images.txt test-namespace.txt"
+                if [ "${PIPELINE_STATUS}" = "Failed" ]; then
+                  summary="$summary events-operator-namespace.txt events-test-namespace.txt"
+                  summary="$summary $(cd "$dir" && ls logs-*.txt 2>/dev/null | tr '\n' ' ')"
+                fi
+                for file in $summary; do
+                  echo "===== $file"
+                  cat "$dir/$file"
+                done
+            # Best effort: the step action exits non-zero when the upload fails even with always-pass. The failed
+            # step stays visible in the TaskRun; test results are reported by run-operator-e2e, not here.
+            - name: oci-push
+              onError: continue
+              ref:
+                resolver: git
+                params:
+                  - name: url
+                    value: https://github.com/konflux-ci/tekton-integration-catalog.git
+                  - name: revision
+                    value: main
+                  - name: pathInRepo
+                    value: stepactions/secure-push-oci/0.1/secure-push-oci.yaml
+              params:
+                - name: oci-ref
+                  value: "quay.io/securesign/test-dump-oci:$(context.pipelineRun.name)"
+                - name: credentials-volume-name
+                  value: push-creds
+                - name: oci-tag-expiration
+                  value: 1d
+                - name: workdir-path
+                  value: $(workspaces.dump.path)/dump
