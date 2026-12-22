@@ -640,13 +640,13 @@ spec:
       - name: url
         value: 'https://github.com/securesign/pipelines.git'
       - name: revision
-        value: 'c96409257daa43e5bfb36eed71e2f5421e9e651f'
+        value: 'b5701e4023fc0a54c7e237e157bbd167aa87bd88'
       - name: pathInRepo
         value: 'tasks/go-unit-test-oci-ta.yaml'
     params:
     - name: SOURCE_ARTIFACT
       value: $(tasks.prefetch-dependencies.results.SOURCE_ARTIFACT)
-    - name: CACHI2_ARTIFACT
+    - name: PREFETCH_ARTIFACT
       value: $(tasks.prefetch-dependencies.results.PREFETCH_ARTIFACT)
     - name: GO_TEST_COMMAND
       value: $(params.go_test_command)
